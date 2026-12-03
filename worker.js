@@ -63,6 +63,9 @@ const FEED_HOSTS = [
   "www.reddit.com", "old.reddit.com",
   "github.com",
   "feeds.npr.org",
+  // YouTube Data API, for the YOUTUBE feeds. Only the videos endpoint gets
+  // through; see "YouTube" below.
+  "www.googleapis.com",
 ];
 
 // v3's USER_AGENT. Reddit rejects requests with a blank UA from datacentre IPs.
@@ -79,7 +82,11 @@ const CONTENT_MIN_CHARS = 400;     // v3: CONTENT_MIN_CHARS
 
 // Hosts whose "article" is the feed entry itself, or that rate limit far too
 // hard to be worth the page fetch.
-const NO_CONTENT_HOSTS = new Set(["www.reddit.com", "reddit.com", "old.reddit.com"]);
+const NO_CONTENT_HOSTS = new Set([
+  "www.reddit.com", "reddit.com", "old.reddit.com",
+  // A YouTube item is the video itself; its page has no article text.
+  "www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be",
+]);
 const NON_HTML_PATH = /\.(?:pdf|zip|gz|tar|mp3|mp4|m4a|epub|png|jpe?g|gif)$/i;
 
 // ---------------------------------------------------------------------------
@@ -449,14 +456,173 @@ function limited(kind) {
 }
 
 // ---------------------------------------------------------------------------
+// YouTube
+// ---------------------------------------------------------------------------
+// YouTube closed its public Trending page in July 2025. The Data API's
+// mostPopular chart remains (YouTube now draws it from Trending Music, Movies
+// and Gaming), so the YOUTUBE feeds in feeds.js are videos.list URLs without a
+// key. This worker keeps only the parameters it understands, adds
+// YOUTUBE_API_KEY (a secret: `npx wrangler secret put YOUTUBE_API_KEY`) and
+// answers RSS, so the app parses them like any other feed. The key never
+// reaches the browser.
+//
+// A category can have no chart (the API answers videoChartNotFound). Then the
+// feed falls back to that category's most-viewed videos published in the
+// last 24 hours, through search.list. A search costs 100 quota units against
+// 1 for videos.list, so its results are cached for an hour, not 15 minutes.
+const YT_API = "https://www.googleapis.com/youtube/v3";
+const YT_CHART_CACHE_SECONDS = 900;
+const YT_SEARCH_CACHE_SECONDS = 3600;
+const YT_CATEGORY_NAMES = {
+  "10": "Music", "17": "Sports", "20": "Gaming", "24": "Entertainment",
+  "25": "News & Politics", "28": "Science & Technology",
+};
+
+function xmlEscape(s) {
+  return String(s == null ? "" : s)
+    .replace(/[<>&'"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" }[c]))
+    // XML 1.0 forbids most control characters, and titles occasionally carry them.
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+}
+
+/** The reason Google gives for an API error, e.g. videoChartNotFound or quotaExceeded. */
+function ytErrorReason(body) {
+  try {
+    const e = JSON.parse(body).error || {};
+    return ((e.errors || [])[0] || {}).reason || e.status || "";
+  } catch (err) {
+    return "";
+  }
+}
+
+async function ytGet(path, params, env, cacheSeconds) {
+  const url = new URL(YT_API + path);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  url.searchParams.set("key", env.YOUTUBE_API_KEY);
+  let res;
+  try {
+    res = await fetch(url.toString(), {
+      headers: { Accept: "application/json", "User-Agent": UA },
+      cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": cacheSeconds } },
+    });
+  } catch (e) {
+    return { ok: false, status: 0, reason: "network error" };
+  }
+  const body = await res.text();
+  if (!res.ok) return { ok: false, status: res.status, reason: ytErrorReason(body) };
+  try {
+    return { ok: true, data: JSON.parse(body) };
+  } catch (e) {
+    return { ok: false, status: 502, reason: "invalid JSON" };
+  }
+}
+
+function ytFeedXml(title, videos, note) {
+  const items = videos.map((v) => {
+    const s = v.snippet || {};
+    const views = Number((v.statistics || {}).viewCount || 0);
+    let summary = [s.channelTitle, views ? views.toLocaleString("en-US") + " views" : "", note]
+      .filter(Boolean).join(" · ");
+    if (s.description) summary += " — " + s.description.slice(0, 400);
+    return "<item>"
+      + "<title>" + xmlEscape(s.title) + "</title>"
+      + "<link>https://www.youtube.com/watch?v=" + encodeURIComponent(v.id || "") + "</link>"
+      + '<guid isPermaLink="false">yt:' + xmlEscape(v.id) + "</guid>"
+      + (s.publishedAt ? "<pubDate>" + new Date(s.publishedAt).toUTCString() + "</pubDate>" : "")
+      + "<description>" + xmlEscape(summary) + "</description>"
+      + "</item>";
+  }).join("");
+  return '<?xml version="1.0" encoding="UTF-8"?>'
+    + '<rss version="2.0"><channel>'
+    + "<title>" + xmlEscape(title) + "</title>"
+    + "<link>https://www.youtube.com/</link>"
+    + "<description>" + xmlEscape(title) + "</description>"
+    + items
+    + "</channel></rss>";
+}
+
+async function handleYouTube(u, env) {
+  if (u.pathname !== "/youtube/v3/videos") {
+    return json({ error: "host not allowed: " + u.hostname + u.pathname }, 403);
+  }
+  if (!env || !env.YOUTUBE_API_KEY) {
+    // engine.js reads an upstream 401 as "blocked": a setup step, not an outage.
+    return json({ error: "YOUTUBE_API_KEY is not set on the worker", upstreamStatus: 401 }, 502,
+      { "X-Newsstack-Upstream": "401" });
+  }
+  const q = u.searchParams;
+  if (q.get("chart") !== "mostPopular") {
+    return json({ error: "only chart=mostPopular is supported" }, 400);
+  }
+  const region = /^[A-Za-z]{2}$/.test(q.get("regionCode") || "") ? q.get("regionCode").toUpperCase() : "US";
+  const category = /^\d{1,3}$/.test(q.get("videoCategoryId") || "") ? q.get("videoCategoryId") : "";
+  const max = String(Math.min(50, Math.max(1, Number(q.get("maxResults")) || 25)));
+  const label = "YouTube trending"
+    + (category ? " — " + (YT_CATEGORY_NAMES[category] || "category " + category) : "")
+    + " (" + region + ")";
+
+  const chart = { part: "snippet,statistics", chart: "mostPopular", regionCode: region, maxResults: max };
+  if (category) chart.videoCategoryId = category;
+  let got = await ytGet("/videos", chart, env, YT_CHART_CACHE_SECONDS);
+  let videos = got.ok ? (got.data.items || []) : null;
+  let note = "";
+
+  const chartMissing = (!got.ok && (got.reason === "videoChartNotFound" || got.status === 404))
+    || (got.ok && videos.length === 0);
+  if (category && chartMissing) {
+    // Whole hours keep the URL, and so the cached answer, stable for an hour.
+    const hour = Math.floor(Date.now() / 3600000) * 3600000;
+    const since = new Date(hour - 24 * 3600000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const found = await ytGet("/search", {
+      part: "id", type: "video", order: "viewCount", publishedAfter: since,
+      regionCode: region, videoCategoryId: category, maxResults: max,
+    }, env, YT_SEARCH_CACHE_SECONDS);
+    if (!found.ok) {
+      got = found;
+      videos = null;
+    } else {
+      const ids = (found.data.items || []).map((i) => i.id && i.id.videoId).filter(Boolean);
+      videos = [];
+      if (ids.length) {
+        got = await ytGet("/videos", { part: "snippet,statistics", id: ids.join(",") },
+          env, YT_SEARCH_CACHE_SECONDS);
+        videos = got.ok ? (got.data.items || []) : null;
+        if (videos) {
+          // Keep the search's order: most viewed first.
+          const rank = new Map(ids.map((id, i) => [id, i]));
+          videos.sort((a, b) => (rank.get(a.id) ?? ids.length) - (rank.get(b.id) ?? ids.length));
+        }
+      }
+      note = "most viewed in the last 24h";
+    }
+  }
+
+  if (!videos) {
+    const status = got.status || 502;
+    return json({ error: "youtube " + status + (got.reason ? ": " + got.reason : ""), upstreamStatus: status },
+      502, { "X-Newsstack-Upstream": String(status) });
+  }
+  return new Response(ytFeedXml(label, videos, note), {
+    status: 200,
+    headers: cors({
+      "Content-Type": "application/rss+xml; charset=utf-8",
+      "Cache-Control": `public, max-age=${CACHE_SECONDS}`,
+      "X-Newsstack-Upstream": "200",
+      "X-Newsstack-Type": "application/rss+xml",
+    }),
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
-async function handleFetch(target) {
+async function handleFetch(target, env) {
   let u;
   try { u = new URL(target); } catch (e) { return json({ error: "invalid url" }, 400); }
   if (!publicHttps(u) || !feedHostAllowed(u.hostname)) {
     return json({ error: "host not allowed: " + u.hostname }, 403);
   }
+  if (u.hostname === "www.googleapis.com") return handleYouTube(u, env);
 
   const { res, error, status } = await fetchUpstream(
     target, FEED_ACCEPT, !NO_CONTENT_HOSTS.has(u.hostname)
@@ -544,7 +710,7 @@ async function route(request, url, origin, env) {
     : url.pathname === "/article" ? "article" : null;
   if (!kind) return json({ error: "not found" }, 404);
   if (!(await withinLimit(request, env, kind))) return limited(kind);
-  return kind === "fetch" ? handleFetch(target) : handleArticle(target);
+  return kind === "fetch" ? handleFetch(target, env) : handleArticle(target);
 }
 
 export default {

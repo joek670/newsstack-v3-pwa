@@ -29,6 +29,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import format_datetime
+from xml.sax.saxutils import escape as _xml_escape
 
 PORT = int(os.getenv("PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -70,7 +73,11 @@ CONTENT_MAX_CHARS = 20_000
 CONTENT_MIN_CHARS = 400
 TIMEOUT = 25
 
-NO_CONTENT_HOSTS = {"www.reddit.com", "reddit.com", "old.reddit.com"}
+NO_CONTENT_HOSTS = {
+    "www.reddit.com", "reddit.com", "old.reddit.com",
+    # A YouTube item is the video itself; its page has no article text.
+    "www.youtube.com", "youtube.com", "m.youtube.com", "youtu.be",
+}
 NON_HTML_PATH = re.compile(r"\.(?:pdf|zip|gz|tar|mp3|mp4|m4a|epub|png|jpe?g|gif)$", re.I)
 
 TAGS = re.compile(r"<[^>]*>")
@@ -197,6 +204,127 @@ def fetch(url, accept, max_bytes):
     })
     with _opener.open(req, timeout=TIMEOUT) as resp:
         return resp.read(max_bytes), resp.headers.get("Content-Type", "")
+
+
+# --------------------------------------------------------------------------
+# YouTube: the same videos.list -> RSS conversion worker.js does, so the two
+# YOUTUBE feeds also work here. Set YOUTUBE_API_KEY in this process's
+# environment; without it they report blocked, as they do on the worker.
+# --------------------------------------------------------------------------
+YT_API = "https://www.googleapis.com/youtube/v3"
+YT_CATEGORY_NAMES = {
+    "10": "Music", "17": "Sports", "20": "Gaming", "24": "Entertainment",
+    "25": "News & Politics", "28": "Science & Technology",
+}
+_XML_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _x(value):
+    text = "" if value is None else str(value)
+    return _XML_CTRL.sub("", _xml_escape(text, {'"': "&quot;", "'": "&apos;"}))
+
+
+def _yt_get(path, params):
+    query = dict(params, key=os.environ.get("YOUTUBE_API_KEY", ""))
+    url = YT_API + path + "?" + urllib.parse.urlencode(query)
+    try:
+        raw, _ = fetch(url, "application/json", 4_000_000)
+        return {"ok": True, "data": json.loads(raw.decode("utf-8"))}
+    except urllib.error.HTTPError as e:
+        reason = ""
+        try:
+            err = json.loads(e.read().decode("utf-8")).get("error", {})
+            reason = (err.get("errors") or [{}])[0].get("reason") or err.get("status", "")
+        except Exception:
+            pass
+        return {"ok": False, "status": e.code, "reason": reason}
+    except Exception as e:
+        return {"ok": False, "status": 0, "reason": type(e).__name__}
+
+
+def youtube_feed_xml(title, videos, note=""):
+    items = []
+    for v in videos:
+        s = v.get("snippet") or {}
+        views = int((v.get("statistics") or {}).get("viewCount") or 0)
+        parts = [s.get("channelTitle") or "", "%s views" % format(views, ",") if views else "", note]
+        summary = " \u00b7 ".join(p for p in parts if p)
+        if s.get("description"):
+            summary += " \u2014 " + s["description"][:400]
+        pub = ""
+        if s.get("publishedAt"):
+            when = datetime.fromisoformat(s["publishedAt"].replace("Z", "+00:00"))
+            pub = "<pubDate>%s</pubDate>" % format_datetime(when, usegmt=True)
+        items.append(
+            "<item><title>%s</title><link>https://www.youtube.com/watch?v=%s</link>"
+            '<guid isPermaLink="false">yt:%s</guid>%s<description>%s</description></item>'
+            % (_x(s.get("title")), urllib.parse.quote(v.get("id") or "", safe=""),
+               _x(v.get("id")), pub, _x(summary)))
+    return ('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>'
+            "<title>%s</title><link>https://www.youtube.com/</link><description>%s</description>"
+            "%s</channel></rss>" % (_x(title), _x(title), "".join(items)))
+
+
+def youtube_feed(target):
+    """(status, payload, upstream) for a feeds.js YouTube URL. Mirrors worker.js."""
+    parts = urllib.parse.urlparse(target)
+    if parts.path != "/youtube/v3/videos":
+        return 403, {"error": "host not allowed"}, None
+    if not os.environ.get("YOUTUBE_API_KEY"):
+        return 502, {"error": "YOUTUBE_API_KEY is not set", "upstreamStatus": 401}, 401
+    q = urllib.parse.parse_qs(parts.query)
+
+    def first(key):
+        return (q.get(key) or [""])[0]
+
+    if first("chart") != "mostPopular":
+        return 400, {"error": "only chart=mostPopular is supported"}, None
+    region = first("regionCode").upper() if re.fullmatch(r"[A-Za-z]{2}", first("regionCode")) else "US"
+    category = first("videoCategoryId") if re.fullmatch(r"\d{1,3}", first("videoCategoryId")) else ""
+    try:
+        max_results = str(min(50, max(1, int(first("maxResults") or 25))))
+    except ValueError:
+        max_results = "25"
+    label = "YouTube trending%s (%s)" % (
+        (" \u2014 " + YT_CATEGORY_NAMES.get(category, "category " + category)) if category else "",
+        region)
+
+    chart = {"part": "snippet,statistics", "chart": "mostPopular",
+             "regionCode": region, "maxResults": max_results}
+    if category:
+        chart["videoCategoryId"] = category
+    got = _yt_get("/videos", chart)
+    videos = got["data"].get("items", []) if got["ok"] else None
+    note = ""
+
+    chart_missing = ((not got["ok"] and (got["reason"] == "videoChartNotFound" or got["status"] == 404))
+                     or (got["ok"] and not videos))
+    if category and chart_missing:
+        hour = int(datetime.now(timezone.utc).timestamp()) // 3600 * 3600
+        since = datetime.fromtimestamp(hour - 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        found = _yt_get("/search", {
+            "part": "id", "type": "video", "order": "viewCount", "publishedAfter": since,
+            "regionCode": region, "videoCategoryId": category, "maxResults": max_results,
+        })
+        if not found["ok"]:
+            got, videos = found, None
+        else:
+            ids = [i["id"]["videoId"] for i in found["data"].get("items", [])
+                   if isinstance(i.get("id"), dict) and i["id"].get("videoId")]
+            videos = []
+            if ids:
+                got = _yt_get("/videos", {"part": "snippet,statistics", "id": ",".join(ids)})
+                videos = got["data"].get("items", []) if got["ok"] else None
+                if videos is not None:
+                    rank = {vid: n for n, vid in enumerate(ids)}
+                    videos.sort(key=lambda v: rank.get(v.get("id"), len(ids)))
+            note = "most viewed in the last 24h"
+
+    if videos is None:
+        status = got["status"] or 502
+        reason = (": " + got["reason"]) if got["reason"] else ""
+        return 502, {"error": "youtube %d%s" % (status, reason), "upstreamStatus": status}, status
+    return 200, youtube_feed_xml(label, videos, note).encode("utf-8"), 200
 
 
 def ldjson_body(doc):
@@ -345,6 +473,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def _fetch(self, target):
+        if (urllib.parse.urlparse(target).hostname or "").lower() == "www.googleapis.com":
+            return self._youtube(target)
         try:
             raw, ctype = fetch(target, FEED_ACCEPT, 16_000_000)
         except urllib.error.HTTPError as e:
@@ -360,6 +490,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("X-Newsstack-Type", ctype or "")
         self.end_headers()
         self.wfile.write(raw)
+
+    def _youtube(self, target):
+        status, payload, upstream = youtube_feed(target)
+        if status != 200:
+            extra = {"X-Newsstack-Upstream": str(upstream)} if upstream else None
+            return self._json(status, payload, extra)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Newsstack-Upstream", "200")
+        self.send_header("X-Newsstack-Type", "application/rss+xml")
+        self.end_headers()
+        self.wfile.write(payload)
 
     def _article(self, target):
         host = (urllib.parse.urlparse(target).hostname or "").lower()

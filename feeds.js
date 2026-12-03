@@ -120,10 +120,17 @@ const FEEDS = {
     ["BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"],
     ["NPR", "https://feeds.npr.org/1001/rss.xml"],
   ],
+  // Not in app.py. YouTube's Data API, which worker.js turns into RSS and signs
+  // with YOUTUBE_API_KEY; without the key both report blocked. Category 25 is
+  // News & Politics. See README, "YouTube trending".
+  "YOUTUBE": [
+    ["YouTube Trending News", "https://www.googleapis.com/youtube/v3/videos?chart=mostPopular&videoCategoryId=25&regionCode=US&maxResults=25"],
+    ["YouTube Trending", "https://www.googleapis.com/youtube/v3/videos?chart=mostPopular&regionCode=US&maxResults=25"],
+  ],
 };
 
 // Feeds that are discovery signals rather than reporting.
-const DISCOVERY = { "REDDIT": 2.0, "GITHUB": 1.5, "AI RESEARCH": 1.0 };
+const DISCOVERY = { "REDDIT": 2.0, "GITHUB": 1.5, "AI RESEARCH": 1.0, "YOUTUBE": 1.0 };
 
 // Hosts that punish rapid sequential requests. Seconds between requests.
 // Still enforced here even though the worker makes the real request: the
