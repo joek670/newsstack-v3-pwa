@@ -70,7 +70,7 @@ Check it:
 curl https://newsstack-v3-proxy.<your-subdomain>.workers.dev/health
 ```
 
-You want `{"ok":true,"service":"newsstack-v3-proxy","feeds":47}` — the 46 hosts
+You want `{"ok":true,"service":"newsstack-v3-proxy","feeds":45}` — the 44 hosts
 the 70 feeds live on, plus `old.reddit.com` as a fallback for the one that 403s
 unpredictably.
 
@@ -97,6 +97,11 @@ const ALLOWED_ORIGIN = "https://<your-username>.github.io";
 
 and `wrangler deploy` again. Without this, anyone who finds the worker URL can
 use it as a feed proxy on your account's quota.
+
+The worker also limits each IP to 200 `/fetch` and 60 `/article` calls a
+minute, through the `[[ratelimits]]` bindings in `wrangler.toml` (Wrangler
+4.36.0 or later). Deployed without them, from the dashboard editor for
+example, it falls back to a rougher count kept by each Worker isolate.
 
 ---
 
