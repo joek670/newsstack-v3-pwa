@@ -41,7 +41,7 @@ over plain HTTP, and without one there is no offline launch and no install.
 
 The worker is what makes the sources work. Browsers refuse to read a
 cross-origin feed that sends no `Access-Control-Allow-Origin` header, and almost
-none of these 70 feeds send one. There is no way to fix that from the browser
+none of these feeds send one. There is no way to fix that from the browser
 side — a proxy is not an optimisation here, it is the only route.
 
 Install wrangler if you have not got it:
@@ -70,8 +70,8 @@ Check it:
 curl https://newsstack-v3-proxy.<your-subdomain>.workers.dev/health
 ```
 
-You want `{"ok":true,"service":"newsstack-v3-proxy","feeds":45}` — the 44 hosts
-the 70 feeds live on, plus `old.reddit.com` as a fallback for the one that 403s
+You want `{"ok":true,"service":"newsstack-v3-proxy","feeds":46}` — the 45 hosts
+the 72 feeds live on, plus `old.reddit.com` as a fallback for the one that 403s
 unpredictably.
 
 ---
@@ -102,6 +102,9 @@ The worker also limits each IP to 200 `/fetch` and 60 `/article` calls a
 minute, through the `[[ratelimits]]` bindings in `wrangler.toml` (Wrangler
 4.36.0 or later). Deployed without them, from the dashboard editor for
 example, it falls back to a rougher count kept by each Worker isolate.
+
+The two YouTube feeds need a YouTube Data API key on the worker:
+`npx wrangler secret put YOUTUBE_API_KEY`. See README, "YouTube trending".
 
 ---
 

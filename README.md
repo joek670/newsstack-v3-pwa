@@ -1,7 +1,7 @@
 # News Stack v3 — installable
 
 News Stack v3, as an app you add to your iPhone home screen from Safari. Same
-70 feeds, same cross-source clustering, same trend and corroboration ranking,
+70 feeds plus two YouTube trending feeds, same cross-source clustering, same trend and corroboration ranking,
 same full-text search over article bodies, same saved list and read checklist,
 same per-source health board. No server to keep running, no computer to be at
 home.
@@ -26,7 +26,7 @@ Android and desktop Chrome offer their own install prompt on the same page.
 | File | Purpose |
 |---|---|
 | `index.html` | App shell. v3's dashboard markup and CSS, unchanged. |
-| `feeds.js` | The 70 feeds, the topic vocabulary, the merge and scoring constants. |
+| `feeds.js` | The 72 feeds (v3's 70 plus YouTube trending), the topic vocabulary, the merge and scoring constants. |
 | `engine.js` | v3's data layer: fetch, parse, cluster, rank, search, marks, health. |
 | `app.js` | v3's dashboard script, calling `engine.js` where it called `/api/*`. |
 | `config.js` | **`PROXY_BASE` goes here.** Also v3's tunables. |
@@ -106,6 +106,26 @@ still `base + 3(corroboration-1) + 1.5(categories-1) + 8e^(-age/36)`, and
 subreddit per cycle. JPL's `<content:encoded<![CDATA[` is still repaired by
 rebuilding the element. The topic and scoring functions were diffed against
 `app.py`'s own output over a sample of headlines and agree on every field.
+
+## YouTube trending
+
+Two feeds under `YOUTUBE`: trending news and trending overall, for the US.
+YouTube closed its public Trending page in July 2025, so both come from the
+YouTube Data API's `mostPopular` chart, which YouTube now draws from Trending
+Music, Movies and Gaming. If a category has no chart (News may not), the worker
+falls back to that category's most-viewed videos of the last 24 hours.
+
+The API needs a key. It lives on the worker, never in the app:
+
+1. In Google Cloud Console, create a project, enable **YouTube Data API v3**,
+   and create an API key. Restrict the key to that API.
+2. In this folder, run `npx wrangler secret put YOUTUBE_API_KEY` and paste it.
+
+Without the key the two feeds show as `blocked`; everything else works. The
+default quota of 10,000 units a day is plenty: a chart read costs 1 unit and is
+cached for 15 minutes, and the fallback search costs 100 and is cached for an hour.
+`dev-proxy.py` does the same conversion when `YOUTUBE_API_KEY` is set in its
+environment.
 
 ## Verified
 
