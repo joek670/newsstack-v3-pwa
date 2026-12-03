@@ -98,6 +98,11 @@ const ALLOWED_ORIGIN = "https://<your-username>.github.io";
 and `wrangler deploy` again. Without this, anyone who finds the worker URL can
 use it as a feed proxy on your account's quota.
 
+The worker also limits each IP to 200 `/fetch` and 60 `/article` calls a
+minute, through the `[[ratelimits]]` bindings in `wrangler.toml` (Wrangler
+4.36.0 or later). Deployed without them, from the dashboard editor for
+example, it falls back to a rougher count kept by each Worker isolate.
+
 ---
 
 ## 4. Install it on the phone
