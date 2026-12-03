@@ -70,7 +70,7 @@ Check it:
 curl https://newsstack-v3-proxy.<your-subdomain>.workers.dev/health
 ```
 
-You want `{"ok":true,"service":"newsstack-v3-proxy","feeds":47}` — the 46 hosts
+You want `{"ok":true,"service":"newsstack-v3-proxy","feeds":45}` — the 44 hosts
 the 70 feeds live on, plus `old.reddit.com` as a fallback for the one that 403s
 unpredictably.
 
