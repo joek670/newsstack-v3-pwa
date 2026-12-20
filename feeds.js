@@ -34,12 +34,16 @@ const FEEDS = {
     ["The Verge", "https://www.theverge.com/rss/index.xml"],
     ["TechCrunch", "https://techcrunch.com/feed/"],
     ["IEEE Spectrum", "https://spectrum.ieee.org/feeds/feed.rss"],
-    ["Hacker News", "https://news.ycombinator.com/rss"],
+    // Differs from app.py: news.ycombinator.com/rss answers the Cloudflare
+    // Worker with HTTP 419. hnrss.org serves the same front page as RSS.
+    ["Hacker News", "https://hnrss.org/frontpage"],
     ["BBC Technology", "https://feeds.bbci.co.uk/news/technology/rss.xml"],
   ],
   "CYBERSECURITY": [
     ["Krebs on Security", "https://krebsonsecurity.com/feed/"],
-    ["BleepingComputer", "https://www.bleepingcomputer.com/feed/"],
+    // Differs from app.py: the site's own feed answers the Worker with 403.
+    // Its FeedBurner feed carries the same items.
+    ["BleepingComputer", "https://feeds.feedburner.com/BleepingComputer"],
     ["The Hacker News", "https://feeds.feedburner.com/TheHackersNews"],
     ["Schneier", "https://www.schneier.com/feed/"],
     // CISA's edge fingerprints TLS, not headers. In v3 this feed worked from
@@ -64,11 +68,15 @@ const FEEDS = {
     ["NASA", "https://www.nasa.gov/rss/dyn/breaking_news.rss"],
     ["NASA Science", "https://science.nasa.gov/feed/"],
     ["JPL", "https://www.jpl.nasa.gov/feeds/news/"],
-    ["ESA", "https://www.esa.int/rssfeed/Our_Activities/Space_Science"],
+    // The Space Science feed answers 404 (December 2026). Top News is ESA's
+    // working site-wide feed.
+    ["ESA", "https://www.esa.int/rssfeed/TopNews"],
     ["Hubble", "https://esahubble.org/rss/feed.xml"],
     ["SpaceNews", "https://spacenews.com/feed/"],
     ["Sky & Telescope", "https://skyandtelescope.org/feed/"],
-    ["APOD", "https://apod.nasa.gov/apod.rss"],
+    // APOD moved to science.nasa.gov; the old apod.nasa.gov feed now forwards
+    // to a web page, not a feed.
+    ["APOD", "https://science.nasa.gov/feed/apod-basic/"],
   ],
   "COSMOLOGY & PHYSICS": [
     ["arXiv Cosmology", ARXIV("astro-ph.CO")],

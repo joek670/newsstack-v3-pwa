@@ -29,8 +29,8 @@
 // stops is the abuse a keyless public endpoint actually sees: another web page
 // using this worker as a free proxy, which a browser cannot do once the
 // response carries an Access-Control-Allow-Origin it does not match. A caller
-// with curl can still set the header, so the endpoint is rate-limited by
-// Cloudflare's own limits and nothing else.
+// with curl can still set the header; the per-IP limits under "Rate limits"
+// below are what bound that.
 const ALLOWED_ORIGINS = [
   "https://joek670.github.io",
   "http://localhost:8000",
@@ -49,14 +49,14 @@ const FEED_HOSTS = [
   "bair.berkeley.edu", "news.mit.edu", "importai.substack.com",
   "export.arxiv.org",
   "feeds.arstechnica.com", "www.theverge.com", "techcrunch.com",
-  "spectrum.ieee.org", "news.ycombinator.com", "feeds.bbci.co.uk",
-  "krebsonsecurity.com", "www.bleepingcomputer.com", "feeds.feedburner.com",
+  "spectrum.ieee.org", "hnrss.org", "feeds.bbci.co.uk",
+  "krebsonsecurity.com", "feeds.feedburner.com",
   "www.schneier.com", "www.cisa.gov",
   "lobste.rs", "blog.rust-lang.org", "go.dev", "blog.python.org",
   "stackoverflow.blog",
   "lwn.net", "www.phoronix.com", "github.blog",
   "www.nasa.gov", "science.nasa.gov", "www.jpl.nasa.gov", "www.esa.int",
-  "esahubble.org", "spacenews.com", "skyandtelescope.org", "apod.nasa.gov",
+  "esahubble.org", "spacenews.com", "skyandtelescope.org",
   "www.quantamagazine.org", "news.fnal.gov", "physicsworld.com",
   "www.nature.com", "www.science.org", "www.scientificamerican.com",
   "www.sciencedaily.com", "phys.org",
@@ -393,6 +393,62 @@ function extractArticle(doc) {
 }
 
 // ---------------------------------------------------------------------------
+// Rate limits
+// ---------------------------------------------------------------------------
+// Per IP, per minute. /article fetches any public https URL, so without a
+// limit a forged Origin turns this worker into a free page fetcher on your
+// account's quota. The numbers sit well above what one phone needs: a full
+// refresh is about 70 /fetch calls, and content extraction sends about 12
+// /article calls a minute.
+//
+// Two layers. Cloudflare's Rate Limiting bindings (FETCH_LIMITER and
+// ARTICLE_LIMITER in wrangler.toml) when the worker was deployed with them;
+// they count per Cloudflare location and are approximate by design.
+// Otherwise a per-isolate counter, which is rougher (each isolate counts on
+// its own) but needs nothing configured and still stops one client
+// hammering. A limited request still counts against Cloudflare's daily
+// Workers request allowance; only a separate account or Workers Paid
+// isolates that.
+const LIMITS_PER_MINUTE = { fetch: 200, article: 60 }; // keep equal to wrangler.toml
+const isolateHits = new Map();
+
+function isolateAllowed(key, limit) {
+  const now = Date.now();
+  const windowStart = now - (now % 60000);
+  const entry = isolateHits.get(key);
+  if (!entry || entry.windowStart !== windowStart) {
+    if (isolateHits.size > 5000) isolateHits.clear();
+    isolateHits.set(key, { windowStart, count: 1 });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= limit;
+}
+
+async function withinLimit(request, env, kind) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const binding = env && (kind === "article" ? env.ARTICLE_LIMITER : env.FETCH_LIMITER);
+  if (binding) {
+    try {
+      return (await binding.limit({ key: ip })).success;
+    } catch (e) {
+      // Fall through to the per-isolate counter.
+    }
+  }
+  return isolateAllowed(kind + ":" + ip, LIMITS_PER_MINUTE[kind]);
+}
+
+/** The 429 each route answers when its limit is hit, in the shape the app reads. */
+function limited(kind) {
+  if (kind === "fetch") {
+    // engine.js reports an upstream 429 as "throttled", not as a dead feed.
+    return json({ error: "rate limited by proxy", upstreamStatus: 429 }, 429,
+      { "Retry-After": "60", "X-Newsstack-Upstream": "429" });
+  }
+  return json({ text: "", status: "error", chars: 0 }, 429, { "Retry-After": "60" });
+}
+
+// ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 async function handleFetch(target) {
@@ -462,7 +518,7 @@ async function handleArticle(target) {
     200, { "Cache-Control": "public, max-age=86400" });
 }
 
-async function route(request, url, origin) {
+async function route(request, url, origin, env) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: cors() });
   }
@@ -484,16 +540,18 @@ async function route(request, url, origin) {
   const target = url.searchParams.get("url");
   if (!target) return json({ error: "missing url parameter" }, 400);
 
-  if (url.pathname === "/fetch") return handleFetch(target);
-  if (url.pathname === "/article") return handleArticle(target);
-  return json({ error: "not found" }, 404);
+  const kind = url.pathname === "/fetch" ? "fetch"
+    : url.pathname === "/article" ? "article" : null;
+  if (!kind) return json({ error: "not found" }, 404);
+  if (!(await withinLimit(request, env, kind))) return limited(kind);
+  return kind === "fetch" ? handleFetch(target) : handleArticle(target);
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     const origin = allowedOrigin(request);
-    const res = await route(request, url, origin);
+    const res = await route(request, url, origin, env);
 
     // One place decides what Access-Control-Allow-Origin says, and it echoes
     // only an origin already matched against the list. A response with no such

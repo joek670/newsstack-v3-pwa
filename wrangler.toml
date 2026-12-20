@@ -2,6 +2,26 @@ name = "newsstack-v3-proxy"
 main = "worker.js"
 compatibility_date = "2025-01-01"
 
-# No bindings, no KV, no secrets. The worker holds no state: it fetches a feed
-# or reduces a page to text and answers. Edge caching is asked for per-request
+# No KV and no secrets. The worker holds no state: it fetches a feed or
+# reduces a page to text and answers. Edge caching is asked for per-request
 # in worker.js rather than configured here.
+
+# Per-IP limits, per minute (see "Rate limits" in worker.js; keep these equal
+# to LIMITS_PER_MINUTE there). Counted per Cloudflare location, approximate
+# by design. Needs Wrangler 4.36.0 or later. namespace_id is any integer
+# unique within the account.
+[[ratelimits]]
+name = "FETCH_LIMITER"
+namespace_id = "2001"
+
+  [ratelimits.simple]
+  limit = 200
+  period = 60
+
+[[ratelimits]]
+name = "ARTICLE_LIMITER"
+namespace_id = "2002"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
