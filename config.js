@@ -53,4 +53,42 @@ window.NEWSSTACK_CONFIG = {
   RETRY_ERROR_MAX: 3,
   RETRY_BLOCKED_AFTER: 86400,
   RETRY_BLOCKED_MAX: 2,
+
+  // Calm feed — README-v5-feed-design-addendum.md. These are starting values,
+  // to be tuned against a week of real reading. Setting CAP_PER_SOURCE to null
+  // and every CAP_PER_FAMILY entry to null gives back v3's ranking exactly.
+  FEED_DESIGN: {
+    // FD-2. One phone screen-and-a-bit is about 20 cards. 3 per source keeps
+    // at least seven sources in every such stretch; Reddit and GitHub are the
+    // families that publish fastest, so they get a shared limit on top.
+    CAP_WINDOW: 20,
+    CAP_PER_SOURCE: 3,
+    CAP_PER_FAMILY: { reddit: 6, github: 4, rss: null },
+    // FD-3. A pin should not hold a two-day-old story on top, and three pins
+    // is the most before the top of the list turns into a second inbox.
+    PIN_MAX_AGE_H: 48,
+    PIN_MAX_SLOTS: 3,
+    // "Only big stories": shown when it would rank in the top 10 anyway, or
+    // when more than one source is reporting it.
+    QUIET_TOP_N: 10,
+    // Weekly digest day, 0 = Sunday, in the phone's own time zone.
+    DIGEST_DAY: 0,
+    DIGEST_MAX_ITEMS: 10,
+    // FD-1. A `new` label older than a day is no longer news.
+    NEW_LABEL_MAX_H: 24,
+    // FD-1.4. Do not reorder a list you are reading; offer it instead.
+    HOLD_REORDER_WHILE_VISIBLE: true,
+    // FD-4. Latest items shown per source (3 to 5), and how long quiet before
+    // a source moves to "Quiet lately".
+    SOURCE_PREVIEW_N: 3,
+    SOURCE_DORMANT_DAYS: 14,
+    // FD-4.5. Read buckets change at most weekly, from a month of reading, and
+    // a source moves only once it is 20% past a bucket edge.
+    BUCKET_RECOMPUTE_DAYS: 7,
+    BUCKET_LOOKBACK_DAYS: 30,
+    BUCKET_HYSTERESIS: 0.2,
+    // FD-5. "A few top items only."
+    DONT_MISS_N: 5,
+    DONT_MISS_WINDOW_H: 24,
+  },
 };

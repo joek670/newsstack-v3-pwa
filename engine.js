@@ -478,6 +478,276 @@
   }
 
   // ------------------------------------------------------------------
+  // Calm feed (V5 feed design addendum, FD-2 / FD-3 / FD-5).
+  //
+  // Everything here runs on the ranked sorts only (trend, corroboration). The
+  // chronological sorts, search hits, Saved and the per-source page are places
+  // where you asked for that content, so nothing is capped or held there.
+  // ------------------------------------------------------------------
+  const FD = Object.assign({
+    CAP_WINDOW: 20,
+    CAP_PER_SOURCE: 3,
+    CAP_PER_FAMILY: { reddit: 6, github: 4, rss: null },
+    PIN_MAX_AGE_H: 48,
+    PIN_MAX_SLOTS: 3,
+    QUIET_TOP_N: 10,
+    DIGEST_DAY: 0,
+    DIGEST_MAX_ITEMS: 10,
+    DONT_MISS_N: 5,
+    DONT_MISS_WINDOW_H: 24,
+  }, CFG.FEED_DESIGN || {});
+  const LEVEL_NAMES = ["pinned", "normal", "quiet", "digest"];
+  const RANKED_SORTS = new Set(["trend", "corroboration"]);
+
+  // Reddit and GitHub publish far more often than the RSS publishers, and a
+  // dozen subreddits together can flood a view even when each obeys its own
+  // cap. The family is read off the feed's host. github.blog is a blog, so it
+  // stays rss; github.com release feeds are the github family.
+  const FAMILY = {};
+  for (const feeds of Object.values(FEEDS)) {
+    for (const [name, url] of feeds) {
+      const host = hostOf(url);
+      FAMILY[name] = /(^|\.)reddit\.com$/.test(host) ? "reddit"
+        : /(^|\.)github\.com$/.test(host) ? "github" : "rss";
+    }
+  }
+  const familyOf = (source) => FAMILY[source] || "rss";
+
+  let LEVELS = null;
+  async function getLevels() {
+    if (!LEVELS) LEVELS = Object.assign({}, await metaGet("levels", {}));
+    return LEVELS;
+  }
+  /** One level per source, keyed by name so it survives a feed URL change. */
+  async function setLevel(source, level) {
+    const lv = Object.assign({}, await getLevels());
+    if (!level || level === "normal") delete lv[source];
+    else if (LEVEL_NAMES.includes(level)) lv[source] = level;
+    else throw new Error("unknown level " + level);
+    await metaSet("levels", lv);
+    LEVELS = lv;
+    cacheClear();
+    return lv;
+  }
+
+  /**
+   * FD-2: no source holds more than CAP_PER_SOURCE items, and no family more
+   * than its limit, in any CAP_WINDOW consecutive items. An item that does not
+   * fit waits and takes the first later slot where it does, so a busy source
+   * is spread down the list rather than cut at a hard line. Whatever never
+   * fits is returned as `capped`; it stays in the archive and in search.
+   */
+  function applyCaps(list) {
+    const W = FD.CAP_WINDOW;
+    const perSource = FD.CAP_PER_SOURCE;
+    const perFamily = FD.CAP_PER_FAMILY || {};
+    const familyLimited = Object.values(perFamily).some((v) => v !== null && v !== undefined);
+    if (!W || ((perSource === null || perSource === undefined) && !familyLimited)) {
+      return { items: list.slice(), capped: [] };
+    }
+    const acc = [];
+    const srcCount = new Map();
+    const famCount = new Map();
+    const bump = (m, k, d) => m.set(k, (m.get(k) || 0) + d);
+    const fits = (s) => {
+      if (perSource !== null && perSource !== undefined &&
+          (srcCount.get(s.source) || 0) >= perSource) return false;
+      const lim = perFamily[familyOf(s.source)];
+      if (lim !== null && lim !== undefined && (famCount.get(familyOf(s.source)) || 0) >= lim) return false;
+      return true;
+    };
+    // The counts always describe the last W-1 accepted items: the window the
+    // next item would complete.
+    const push = (s) => {
+      acc.push(s);
+      bump(srcCount, s.source, 1);
+      bump(famCount, familyOf(s.source), 1);
+      if (acc.length > W - 1) {
+        const out = acc[acc.length - W];
+        bump(srcCount, out.source, -1);
+        bump(famCount, familyOf(out.source), -1);
+      }
+    };
+    // Waiting items, one queue per source in rank order.
+    const waiting = new Map();
+    const drain = () => {
+      for (;;) {
+        let best = null;
+        for (const q of waiting.values()) {
+          if (q.length && fits(q[0]) && (!best || q[0]._rank < best._rank)) best = q[0];
+        }
+        if (!best) return;
+        waiting.get(best.source).shift();
+        push(best);
+      }
+    };
+    list.forEach((s, i) => {
+      s._rank = i;
+      drain();
+      if (fits(s)) push(s);
+      else {
+        if (!waiting.has(s.source)) waiting.set(s.source, []);
+        waiting.get(s.source).push(s);
+      }
+    });
+    drain();
+    const capped = [];
+    for (const q of waiting.values()) capped.push(...q);
+    for (const s of acc) delete s._rank;
+    for (const s of capped) delete s._rank;
+    return { items: acc, capped };
+  }
+
+  /**
+   * FD-3 and FD-2 on a ranked list. Returns the list to show, the pinned heads
+   * that go above it, and every held-back head with the reason it is held.
+   */
+  async function shapeRanked(out, at) {
+    const lv = await getLevels();
+    const held = [];
+    const kept = [];
+    const pinPool = [];
+    out.forEach((s, i) => {
+      const level = lv[s.source] || "normal";
+      if (level === "digest") {
+        held.push({ id: s.id, url: s.url, source: s.source, reason: "held for weekly digest" });
+        return;
+      }
+      if (level === "quiet" && i >= FD.QUIET_TOP_N && s.corroboration < 2) {
+        held.push({ id: s.id, url: s.url, source: s.source, reason: "only big stories from this source" });
+        return;
+      }
+      if (level === "pinned" && at - (s.published_ts || at) <= FD.PIN_MAX_AGE_H * 3600) {
+        pinPool.push(s);
+      }
+      kept.push(s);
+    });
+    const { items, capped } = applyCaps(kept);
+    for (const s of capped) {
+      held.push({ id: s.id, url: s.url, source: s.source, reason: "over this view's limit for this source" });
+    }
+    return { items, held, pinPool };
+  }
+
+  /** Newest unread head per pinned source, at most PIN_MAX_SLOTS of them. */
+  async function pickPins(pinPool) {
+    if (!pinPool.length || !FD.PIN_MAX_SLOTS) return [];
+    const marked = await attachMarks(pinPool);
+    const bySource = new Map();
+    for (const s of marked) {
+      if (s.read) continue;
+      const prev = bySource.get(s.source);
+      if (!prev || (s.published_ts || 0) > (prev.published_ts || 0)) bySource.set(s.source, s);
+    }
+    return [...bySource.values()]
+      .sort((a, b) => (b.published_ts || 0) - (a.published_ts || 0))
+      .slice(0, FD.PIN_MAX_SLOTS)
+      .map((s) => Object.assign(s, { pinned: true }));
+  }
+
+  /**
+   * FD-5: a short, finite pick. Best trend score in the window, one item per
+   * source, levels and caps already applied, pins left out (they are about
+   * the source, not the story).
+   */
+  async function dontMiss() {
+    const r = await queryStories({
+      sort: "trend", hours: FD.DONT_MISS_WINDOW_H, limit: 400, pins: false,
+    });
+    const seen = new Set();
+    const picks = [];
+    for (const s of r.items) {
+      if (seen.has(s.source)) continue;
+      seen.add(s.source);
+      picks.push(s);
+      if (picks.length >= FD.DONT_MISS_N) break;
+    }
+    return { items: picks, window_h: FD.DONT_MISS_WINDOW_H };
+  }
+
+  /** Read marks per source over the last `days`, for the Sources view buckets. */
+  async function readCounts(days) {
+    const cutoff = now() - days * 86400;
+    const t = await tx(["marks"], "readonly");
+    const counts = {};
+    await scan(t.objectStore("marks"), null, "next", (m) => {
+      if (m.read && (m.read_ts || 0) > cutoff && m.source) {
+        counts[m.source] = (counts[m.source] || 0) + 1;
+      }
+      return true;
+    });
+    await done(t).catch(() => {});
+    return counts;
+  }
+
+  /** FD-4: every source's last publication and its latest `n` stories. */
+  async function sourcesOverview(n) {
+    const per = {};
+    const t = await tx(["stories", "marks"], "readonly");
+    await scan(t.objectStore("stories"), "ts", "prev", (r) => {
+      const e = per[r.source] || (per[r.source] = { last_ts: 0, items: [] });
+      const ts = r.published_ts || r.ts || 0;
+      if (ts > e.last_ts) e.last_ts = ts;
+      if (e.items.length < n) {
+        e.items.push({ url: r.url, title: r.title, published_ts: ts, first_seen: r.first_seen });
+      }
+      return true;
+    });
+    const marks = t.objectStore("marks");
+    for (const e of Object.values(per)) {
+      for (const it of e.items) {
+        const m = await wrap(marks.get(it.url));
+        it.read = !!(m && m.read);
+      }
+    }
+    await done(t).catch(() => {});
+    return per;
+  }
+
+  /** FD-4.6: every stored story from one source, newest first. */
+  async function sourceStories(source, limit = 200) {
+    const rows = [];
+    const t = await tx(["stories"], "readonly");
+    await scan(t.objectStore("stories"), "ts", "prev", (r) => {
+      if (rows.length >= limit) return false;
+      if (r.source === source) rows.push(r);
+      return true;
+    });
+    await done(t).catch(() => {});
+    const page = rows.map((r) => ({
+      id: r.id, cluster_id: r.cluster_id, url: r.url, title: r.title,
+      summary: r.summary || "", source: r.source, category: r.category,
+      published_ts: r.published_ts || r.ts, first_seen: r.first_seen,
+      topics: (r.topics || "").split("|").filter(Boolean),
+      corroboration: 1, trend: 0, related: [],
+    }));
+    return { items: await attachMarks(page), count: page.length };
+  }
+
+  /**
+   * FD-3.6: the weekly digest. Items from `digest` sources since `since`,
+   * best first, grouped by source in the order their best item ranks.
+   */
+  async function digest(since) {
+    const lv = await getLevels();
+    const sources = Object.keys(lv).filter((k) => lv[k] === "digest");
+    if (!sources.length) return { groups: [], count: 0 };
+    const hours = Math.max(1, (now() - since) / 3600);
+    const r = await queryStories({ sort: "trend", hours, limit: 4000, pins: false, raw: true });
+    const want = new Set(sources);
+    const picked = r.items.filter((s) => want.has(s.source)).slice(0, FD.DIGEST_MAX_ITEMS);
+    const groups = new Map();
+    for (const s of picked) {
+      if (!groups.has(s.source)) groups.set(s.source, []);
+      groups.get(s.source).push(s);
+    }
+    return {
+      groups: [...groups].map(([source, items]) => ({ source, items })),
+      count: picked.length,
+    };
+  }
+
+  // ------------------------------------------------------------------
   // Refresh cycle
   // ------------------------------------------------------------------
   const STATE = {
@@ -824,6 +1094,7 @@
   async function queryStories(opts) {
     const o = Object.assign({
       category: null, query: null, sort: "new", limit: 200, hours: null, offset: 0,
+      pins: true, raw: false,
     }, opts || {});
     const key = JSON.stringify([STATE.refresh_count, STATE.mark_count, o]);
     const hit = _cache.get(key);
@@ -910,6 +1181,10 @@
         topics: [...topicSet].sort(),
         trend,
         base: Math.round((head.base_score || 0) * 100) / 100,
+        // When the cluster's head and its newest report were first seen, for
+        // the calm `new` / `updated` labels (FD-1).
+        first_seen: head.first_seen || ts,
+        newest_seen: Math.max(...members.map((m) => m.first_seen || 0)),
         related: members
           .filter((m) => m.id !== head.id)
           .slice(0, MAX_RELATED)
@@ -926,8 +1201,23 @@
       out = diversify(out);
     }
 
-    const page = await attachMarks(out.slice(o.offset, o.offset + o.limit));
-    const result = { items: page, widened, count: page.length };
+    // Levels and caps apply to the ranked sorts while browsing. A search is
+    // you asking for something, so it is never thinned (FD-2.6).
+    let held = [];
+    let pins = [];
+    if (RANKED_SORTS.has(o.sort) && !o.raw && !(q && q.terms.length)) {
+      const shaped = await shapeRanked(out, at);
+      out = shaped.items;
+      held = shaped.held;
+      if (o.pins && o.offset === 0) {
+        pins = await pickPins(shaped.pinPool);
+        const pinned = new Set(pins.map((s) => s.id));
+        out = out.filter((s) => !pinned.has(s.id));
+      }
+    }
+
+    const page = pins.concat(await attachMarks(out.slice(o.offset, o.offset + o.limit)));
+    const result = { items: page, widened, count: page.length, held };
     cachePut(key, result);
     return result;
   }
@@ -1147,8 +1437,11 @@
 
   /** Everything stored, as one JSON file — the phone's answer to a data dir. */
   async function exportAll() {
+    // Read the levels first: awaiting another store mid-transaction would let
+    // this one commit before its scans run.
+    const levels = Object.assign({}, await getLevels());
     const t = await tx(["stories", "bodies", "marks", "feeds"], "readonly");
-    const dump = { version: 3, exported_at: now(), stories: [], marks: [], feeds: [] };
+    const dump = { version: 3, exported_at: now(), stories: [], marks: [], feeds: [], levels };
     const bodies = new Map();
     await scan(t.objectStore("bodies"), null, "next", (b) => { bodies.set(b.id, b.text); return true; });
     await scan(t.objectStore("stories"), null, "next", (r) => {
@@ -1176,11 +1469,21 @@
     contentBatch,
     opml,
     exportAll,
+    levels: () => getLevels().then((lv) => Object.assign({}, lv)),
+    setLevel,
+    dontMiss,
+    digest,
+    readCounts,
+    sourcesOverview,
+    sourceStories,
+    familyOf,
+    feedDesign: FD,
     state: STATE,
     ready: openDB,
     _internal: {
       tokensOf, mergeTokens, signature, baseScore, trendScore, diversify,
       topicsFor, parseTime, extractItems, parseXML, recluster, searchTerms,
+      applyCaps,
     },
   };
 })();

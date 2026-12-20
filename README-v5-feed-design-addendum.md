@@ -1,6 +1,6 @@
 # News Stack V5 — Feed Design Addendum (calm feed)
 
-**Status:** proposed addition to the V5 spec. Review before build.
+**Status:** built in this repository (newsstack-v3-pwa), Dec 2026. See §10.
 **Applies to:** `README-v5-spec.md` and `README-v5-addendum.md` (the 15-phase build order).
 **Type:** additions only. Nothing here removes or weakens a V4 feature.
 **Source:** Dynomight, "Feed readers have colossal screaming design issues", Dec 2026 —
@@ -357,3 +357,22 @@ must behave as it did before this addendum.
    against a week of real archive data in phase 12.
 4. **Don't miss as the landing view.** Leave the landing view as the V5 spec says, or try
    Don't miss first on open?
+
+## 10. How this repository implements it
+
+This build is the v3 PWA, which has no For You / Trending / Important views.
+So the addendum maps onto it like this:
+
+| Addendum | Here |
+|---|---|
+| Ranked views (For You, Trending, Important) | The **Trending** and **Most corroborated** sorts, plus Don't miss |
+| FD-1 labels and refresh hold | `card()` and `softRefresh()` in `app.js` |
+| FD-2 caps | `applyCaps()` in `engine.js`, after `diversify()` |
+| FD-3 levels | `setLevel()` / `shapeRanked()` in `engine.js`; stored in the `meta` store, exported with the archive |
+| FD-3.6 digest | `digest()` in `engine.js`; one card at the top of Stories from Sunday until dismissed |
+| FD-4 Sources view | the Sources tab (`loadSources()`, `loadSourcePage()` in `app.js`) |
+| FD-5 Don't miss | the Don't miss tab (`dontMiss()` in `engine.js`) |
+
+Not built here, because this build has no such feature to attach them to:
+the "Why am I seeing this?" line on Don't miss (FD-5.5), and an Important view
+for FD-5.7 to leave alone. The landing view stays Stories, newest first.

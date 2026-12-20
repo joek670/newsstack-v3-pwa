@@ -56,6 +56,35 @@ Everything v3's own README lists:
 - OPML export, plus a JSON export of the whole archive
 - No account, no API key, no paid services
 
+## Calm feed
+
+Five changes from [README-v5-feed-design-addendum.md](README-v5-feed-design-addendum.md),
+based on Dynomight's essay on feed reader design. Every number is in
+`config.js` under `FEED_DESIGN`.
+
+- **No unread counts, calm labels.** Nothing counts what you have not opened.
+  A story first seen since your last visit says `new`, a cluster that gained a
+  report says `updated`, and a story from a feed that missed its schedule says
+  `stale`, in small grey text. A refresh never reorders the list you are
+  reading: a line reading "New stories — tap to show" appears instead.
+- **Per-source caps.** In Trending and Most corroborated, no source shows more
+  than 3 stories in any 20, Reddit as a whole no more than 6, and GitHub
+  releases no more than 4. A capped story waits for the next free slot rather
+  than vanishing; it stays in search and on the newest-first list.
+- **Source levels.** Each source is Always on top, Normal, Only big stories, or
+  Weekly digest, set from the Sources tab. Digest sources come together in one
+  card on Sunday. Levels are kept in the archive export.
+- **Sources view.** The Sources tab lists every source by when it last
+  published, with its latest 3 stories and its health. "By how much I read"
+  groups them into three buckets that change at most once a week. Tapping a
+  name opens every stored story from that source, and any story Trending leaves
+  out says why.
+- **Don't miss.** A new tab with the 5 best stories of the last day, one per
+  source, and an end.
+
+Newest first is unchanged and is still the default. Setting `CAP_PER_SOURCE`
+and every `CAP_PER_FAMILY` entry to `null` gives back v3's Trending order exactly.
+
 ## What a phone cannot do
 
 Three things differ from v3, all of them because of where this runs. None is
