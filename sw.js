@@ -8,7 +8,7 @@
  * cache as the fallback so the app opens with no signal — the archive is
  * local, so an offline launch is a working app, not an error page.
  */
-const CACHE = 'news-stack-v3-shell-1';
+const CACHE = 'news-stack-v3-shell-2';
 const ASSETS = [
   './', './index.html', './app.js', './engine.js', './feeds.js', './config.js',
   './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png',

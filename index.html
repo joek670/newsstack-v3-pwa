@@ -99,6 +99,36 @@ border-radius:12px;padding:12px;margin:0 0 10px;font-size:14px;line-height:1.45}
 .notice code{background:#0d0f14;border-radius:5px;padding:1px 5px;font-size:13px}
 .notice a{color:var(--accent)}
 .notice button{margin-top:8px;font-size:13px;min-height:34px;padding:6px 10px}
+/* Calm feed (V5 feed design addendum). State labels are small, muted text:
+   no colour, no fill, no number (FD-1). */
+.tag.calm{background:none;border-color:transparent;padding-left:2px;padding-right:2px;
+color:var(--dim);text-transform:lowercase;letter-spacing:.2px}
+.tag.pin{color:var(--accent);border-color:#25405e}
+.tag.why{background:none;border-style:dashed;text-transform:none;letter-spacing:0}
+.pending{display:block;width:100%;margin:0 0 10px;font-size:14px;color:var(--accent);
+background:var(--panel);border-color:#25405e;text-align:center}
+.end{color:var(--dim);font-size:14px;text-align:center;padding:10px 4px 4px}
+.src{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+padding:12px 13px;margin:0 0 10px}
+.src .head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.src .name{font-weight:650;font-size:15.5px;color:var(--text);background:none;border:0;
+padding:0;min-height:0;text-align:left;white-space:normal;cursor:pointer}
+.src .meta{font-size:12.5px;color:var(--dim);margin-top:4px}
+.src select.lvl{flex:0 0 auto;margin-left:auto;font-size:13px;min-height:34px;padding:6px 8px}
+.src a.prev{display:block;color:var(--text);font-size:14px;text-decoration:none;
+padding:6px 0;border-top:1px solid rgba(255,255,255,.05)}
+.src a.prev.read{color:var(--dim);opacity:.6}
+.src a.prev span{color:var(--dim);font-size:12px;margin-left:6px}
+.src .err{color:var(--err);font-size:12px;margin-top:4px;overflow-wrap:anywhere}
+h3.sec{font-size:12px;color:var(--dim);text-transform:uppercase;letter-spacing:.5px;
+font-weight:600;margin:16px 2px 8px}
+.srcbar{display:flex;gap:8px;align-items:center;margin:0 0 10px;flex-wrap:wrap}
+.srcbar select{flex:0 1 auto}
+.digest summary{cursor:pointer;font-weight:650}
+.digest h4{margin:10px 0 2px;font-size:13px;color:var(--dim);text-transform:uppercase;
+letter-spacing:.4px}
+.digest a{display:block;color:var(--text);text-decoration:none;font-size:14.5px;padding:4px 0}
+.digest button{margin-top:10px;font-size:13px;min-height:34px;padding:6px 10px}
 </style></head><body>
 <header>
   <div class="brand"><b>News Stack v3</b><span id="sub">loading…</span></div>
@@ -123,6 +153,7 @@ border-radius:12px;padding:12px;margin:0 0 10px;font-size:14px;line-height:1.45}
   </div>
   <div class="tabs">
     <button id="tab-stories" class="on">Stories</button>
+    <button id="tab-dontmiss">Don't miss</button>
     <button id="tab-saved">Saved</button>
     <button id="tab-sources">Sources</button>
   </div>
@@ -130,12 +161,14 @@ border-radius:12px;padding:12px;margin:0 0 10px;font-size:14px;line-height:1.45}
 <main>
   <div id="setup" class="notice hide"></div>
   <div id="install" class="notice hide"></div>
+  <button id="pending" class="pending hide">New stories — tap to show</button>
   <div class="bar" id="bar"></div>
   <div class="acts" id="acts">
     <button id="hideread">Hide read</button>
     <button id="markpage">Mark page read</button>
   </div>
   <div id="stories"></div>
+  <div id="dontmiss" class="hide"></div>
   <div id="saved" class="hide"></div>
   <div id="sources" class="hide"></div>
 </main>
